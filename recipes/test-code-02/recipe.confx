@@ -1,0 +1,4 @@
+name=test-code-01
+version=1.0.0
+description=Hardware and circuit test scripts
+requires=
