@@ -1,345 +1,308 @@
-/*
-const int sagLedKirmizi = D0;
-const int sagLedYesil = D14;
-const int solLedKirmizi = D12;
-const int solLedYesil = D13;
-const int ultrasonikTrig = D9;
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+const int sagLedKirmizi  = D12;
+const int lambaPin       = D1;
+const int butonPin       = D0;
 const int ultrasonikEcho = D8;
+const int ultrasonikTrig = D9;
+const int solLedKirmizi  = D14;
+const int solLedYesil    = D13;
+const int pirSensor      = D6;
 
-// Mesafe eşikleri (cm cinsinden)
-const int MESAFE_GUVENLI = 40;
-const int MESAFE_YAKIN   = 20;
-const int MESAFE_TEHLIKE = 10;
+LiquidCrystal_I2C lcd(0x27, 16, 2);
 
-// Sensör fiziksel sınırları (cm)
-const int MIN_GECERLI_CM = 2;
-const int MAX_GECERLI_CM = 400;
+bool hataAyiklamaModu = false;
+bool kapakKapali = false;
+bool sonButonDurumu = HIGH;
 
-enum DurumKodu {
-    OK_00_NORMAL,
-    ERR_01_ECHO_TIMEOUT,
-    ERR_02_OUT_OF_RANGE_MAX,
-    ERR_03_OUT_OF_RANGE_MIN,
-    WARN_04_CRITICAL_PROXIMITY
+unsigned long sonButonZamani = 0;
+unsigned long sonEkranGuncelleme = 0;
+
+float sonGecerliMesafe = 50.0;
+int kapakKapanmaSayaci = 0;
+int kapakAcilmaSayaci = 0;
+int menzilDisiSayaci = 0;
+
+int testAsamasi = 0;
+unsigned long asamaBaslangic = 0;
+unsigned long sonSensorZamani = 0;
+unsigned long sonLedZamani = 0;
+unsigned long sonKelimeZamani = 0;
+
+bool hata02_HCSR04 = false;
+int toplamOlcum = 0;
+int gecerliOlcum = 0;
+int echoTimeoutSayisi = 0;
+int absurdOlcumSayisi = 0;
+float minMesafe = 9999.0;
+float maxMesafe = 0.0;
+
+const char* lcdTestKelimeleri[] = {
+  "DENEYAP KART V2 ",
+  "HATA_03 EKRAN   ",
+  "0123456789 TEST ",
+  "BAGLANTI KONTROL",
+  "SARI KABLOLAR OK"
 };
-
-const char* durumEtiketi(DurumKodu kod) {
-    switch (kod) {
-        case OK_00_NORMAL:             return "OK_00_NORMAL";
-        case ERR_01_ECHO_TIMEOUT:      return "ERR_01_ECHO_TIMEOUT";
-        case ERR_02_OUT_OF_RANGE_MAX:  return "ERR_02_OUT_OF_RANGE_MAX";
-        case ERR_03_OUT_OF_RANGE_MIN:  return "ERR_03_OUT_OF_RANGE_MIN";
-        case WARN_04_CRITICAL_PROXIMITY: return "WARN_04_CRITICAL_PROXIMITY";
-        default:                       return "ERR_99_UNKNOWN";
-    }
-}
-
-long mesafeOlcCm(DurumKodu &durumOut) {
-    digitalWrite(ultrasonikTrig, LOW);
-    delayMicroseconds(2);
-    digitalWrite(ultrasonikTrig, HIGH);
-    delayMicroseconds(10);
-    digitalWrite(ultrasonikTrig, LOW);
-
-    long sure = pulseIn(ultrasonikEcho, HIGH, 30000);
-    if (sure == 0) {
-        durumOut = ERR_01_ECHO_TIMEOUT;
-        return -1;
-    }
-
-    long cm = (sure * 0.0343) / 2;
-
-    if (cm > MAX_GECERLI_CM) {
-        durumOut = ERR_02_OUT_OF_RANGE_MAX;
-        return cm;
-    }
-    if (cm < MIN_GECERLI_CM) {
-        durumOut = ERR_03_OUT_OF_RANGE_MIN;
-        return cm;
-    }
-
-    durumOut = OK_00_NORMAL;
-    return cm;
-}
-
-void ledleriAyarla(bool solY, bool solK, bool sagY, bool sagK) {
-    digitalWrite(solLedYesil, solY ? HIGH : LOW);
-    digitalWrite(solLedKirmizi, solK ? HIGH : LOW);
-    digitalWrite(sagLedYesil, sagY ? HIGH : LOW);
-    digitalWrite(sagLedKirmizi, sagK ? HIGH : LOW);
-}
-
-void seriRaporYaz(DurumKodu kod, long mesafe, const char* bolge) {
-    Serial.print("[KOD: ");
-    Serial.print(durumEtiketi(kod));
-    Serial.print("] | Mesafe: ");
-    if (mesafe < 0) {
-        Serial.print("N/A");
-    } else {
-        Serial.print(mesafe);
-        Serial.print(" cm");
-    }
-    Serial.print(" | Bolge: ");
-    Serial.println(bolge);
-}
+int kelimeIndex = 0;
+bool ledTestDurumu = false;
 
 void setup() {
-    Serial.begin(115200);
-    pinMode(ultrasonikEcho, INPUT);
-    pinMode(ultrasonikTrig, OUTPUT);
-    pinMode(sagLedKirmizi, OUTPUT);
-    pinMode(sagLedYesil, OUTPUT);
-    pinMode(solLedKirmizi, OUTPUT);
-    pinMode(solLedYesil, OUTPUT);
+  pinMode(sagLedKirmizi, OUTPUT);
+  pinMode(lambaPin, OUTPUT);
+  pinMode(solLedKirmizi, OUTPUT);
+  pinMode(solLedYesil, OUTPUT);
 
-    ledleriAyarla(false, false, false, false);
-    Serial.println("Sistem baslatildi.");
+  pinMode(ultrasonikTrig, OUTPUT);
+  pinMode(ultrasonikEcho, INPUT);
+  pinMode(pirSensor, INPUT);
+  pinMode(butonPin, INPUT_PULLUP);
+
+  Wire.begin();
+  lcd.init();
+  lcd.backlight();
+  lcd.clear();
+
+  delay(250);
+  sonButonDurumu = digitalRead(butonPin);
 }
 
-void loop() {
-    DurumKodu durum = OK_00_NORMAL;
-    long mesafe = mesafeOlcCm(durum);
-
-    if (durum != OK_00_NORMAL) {
-        ledleriAyarla(false, false, false, false);
-        seriRaporYaz(durum, mesafe, "HATA");
-        delay(150);
-        return;
-    }
-
-    if (mesafe > MESAFE_GUVENLI) {
-        ledleriAyarla(true, false, true, false);
-        seriRaporYaz(OK_00_NORMAL, mesafe, "GUVENLI");
-    } else if (mesafe > MESAFE_YAKIN) {
-        ledleriAyarla(false, true, true, false);
-        seriRaporYaz(OK_00_NORMAL, mesafe, "ORTA");
-    } else if (mesafe > MESAFE_TEHLIKE) {
-        ledleriAyarla(false, true, false, true);
-        seriRaporYaz(OK_00_NORMAL, mesafe, "YAKIN");
-    } else {
-        ledleriAyarla(true, true, true, true);
-        seriRaporYaz(WARN_04_CRITICAL_PROXIMITY, mesafe, "TEHLIKE");
-    }
-
-    delay(100);
-}
-*/
-const int sagLedKirmizi = D0;
-const int lambaPin = D1;
-const int ultrasonikEcho = D8;
-const int ultrasonikTrig = D9;
-const int solLedKirmizi = D12;
-const int solLedYesil = D13;
-const int sagLedYesil = D14;
-const int pirSensor = D15;
-
-const unsigned long DEGISTI_SURESI_MS = 20000UL;
-const unsigned long LAMBA_YANIK_KALMA_MS = 30000UL;
-const float KAPAK_ACIK_MESAFE_CM = 40.0f;
-const float GUVENLI_MESAFE_ESIGI_CM = 80.0f;
-const float MESAFE_DEGISIM_ESIGI_CM = 5.0f;
-
-long sureMikrosaniye = 0;
-float mesafeCm = -1.0f;
-float oncekiGecerliMesafeCm = -1.0f;
-int pirDurumu = LOW;
-int oncekiPirDurumu = LOW;
-
-bool geceModu = false;
-unsigned long sonHareketMs = 0;
-bool lambaYanik = false;
-
-unsigned long sonDegisimZamaniMs = 0;
-bool ilkDegisimKaydedildi = false;
-
-unsigned long sagLedAcikKalmaSuresiMs = 0;
-unsigned long sagLedBaslangicMs = 0;
-bool sagLedAktif = false;
-int aktifSagLedPin = -1;
-
-float mesafeOlcCm() {
+float hamMesafeOlc() {
   digitalWrite(ultrasonikTrig, LOW);
   delayMicroseconds(2);
   digitalWrite(ultrasonikTrig, HIGH);
   delayMicroseconds(10);
   digitalWrite(ultrasonikTrig, LOW);
 
-  sureMikrosaniye = pulseIn(ultrasonikEcho, HIGH, 30000);
-  if (sureMikrosaniye == 0) {
-    return -1.0f;
+  long sure = pulseIn(ultrasonikEcho, HIGH, 25000);
+  if (sure == 0) return -1.0;
+  return (sure * 0.0343) / 2.0;
+}
+
+float mesafeOlc() {
+  float olcum = hamMesafeOlc();
+
+  if (olcum < 0) {
+    menzilDisiSayaci++;
+    if (menzilDisiSayaci >= 5) return 999.0;
+    return sonGecerliMesafe;
   }
-  return (sureMikrosaniye * 0.0343f) / 2.0f;
+
+  menzilDisiSayaci = 0;
+  if (olcum < 2.0) return sonGecerliMesafe;
+
+  sonGecerliMesafe = (sonGecerliMesafe * 0.5) + (olcum * 0.5);
+  return sonGecerliMesafe;
 }
 
-unsigned long mesafeyeGoreSureHesaplaMs(float mesafe) {
-  float oran = (mesafe - KAPAK_ACIK_MESAFE_CM) / (200.0f - KAPAK_ACIK_MESAFE_CM);
-  if (oran < 0.0f) oran = 0.0f;
-  if (oran > 1.0f) oran = 1.0f;
-  return (unsigned long)(1000.0f + oran * 4000.0f);
+void tumLedleriAyarla(bool durum) {
+  digitalWrite(solLedYesil, durum ? HIGH : LOW);
+  digitalWrite(solLedKirmizi, durum ? HIGH : LOW);
+  digitalWrite(sagLedKirmizi, durum ? HIGH : LOW);
+  digitalWrite(lambaPin, durum ? HIGH : LOW);
 }
 
-void tumLedleriKapat() {
-  digitalWrite(sagLedKirmizi, LOW);
-  digitalWrite(sagLedYesil, LOW);
-  digitalWrite(solLedKirmizi, LOW);
+void icLedleriKapat() {
   digitalWrite(solLedYesil, LOW);
-  sagLedAktif = false;
-  aktifSagLedPin = -1;
+  digitalWrite(solLedKirmizi, LOW);
+  digitalWrite(sagLedKirmizi, LOW);
 }
 
-void lambayiKapat() {
-  lambaYanik = false;
-  digitalWrite(lambaPin, LOW);
-}
-
-void seriKomutOku() {
-  if (!Serial.available()) return;
-
-  String komut = Serial.readStringUntil('\n');
-  komut.trim();
-  komut.toLowerCase();
-
-  if (komut == "aksam") {
-    geceModu = true;
-    oncekiPirDurumu = digitalRead(pirSensor);
-    sonHareketMs = 0;
-    Serial.println("Mod: AKSAM (PIR aktif, lamba hareketle yanar)");
-  } else if (komut == "sabah") {
-    geceModu = false;
-    pirDurumu = LOW;
-    oncekiPirDurumu = LOW;
-    sonHareketMs = 0;
-    lambayiKapat();
-    Serial.println("Mod: SABAH (PIR kapali, lamba kapali, sadece mesafe sensoru)");
-  } else if (komut.length() > 0) {
-    Serial.println("Bilinmeyen komut. 'aksam' veya 'sabah' yaz.");
+void hataAyiklamaBaslat() {
+  if (kapakKapali) {
+    kapakKapali = false;
+    lcd.display();
+    lcd.backlight();
   }
+  lcd.clear();
+  tumLedleriAyarla(false);
+
+  testAsamasi = 1;
+  asamaBaslangic = millis();
+  sonSensorZamani = 0;
+  sonLedZamani = 0;
+  sonKelimeZamani = 0;
+
+  hata02_HCSR04 = false;
+  toplamOlcum = 0;
+  gecerliOlcum = 0;
+  echoTimeoutSayisi = 0;
+  absurdOlcumSayisi = 0;
+  minMesafe = 9999.0;
+  maxMesafe = 0.0;
+
+  kelimeIndex = 0;
+  ledTestDurumu = false;
 }
 
-void lambaGuncelle(unsigned long simdiMs, bool kapakAktif) {
-  if (!geceModu) {
-    if (lambaYanik) lambayiKapat();
-    return;
+void hataAyiklamaCalistir() {
+  unsigned long simdi = millis();
+  unsigned long gecenSure = simdi - asamaBaslangic;
+
+  if (testAsamasi == 1) {
+    int kalanSn = 20 - (gecenSure / 1000);
+    if (kalanSn < 0) kalanSn = 0;
+
+    if (simdi - sonSensorZamani >= 200) {
+      sonSensorZamani = simdi;
+
+      float olcum = hamMesafeOlc();
+      toplamOlcum++;
+
+      if (olcum < 0) {
+        echoTimeoutSayisi++;
+      } else if (olcum > 400.0 || olcum < 2.0) {
+        absurdOlcumSayisi++;
+      } else {
+        gecerliOlcum++;
+        if (olcum < minMesafe) minMesafe = olcum;
+        if (olcum > maxMesafe) maxMesafe = olcum;
+      }
+
+      lcd.setCursor(0, 0);
+      lcd.print("TEST SURUYOR:");
+      if (kalanSn < 10) lcd.print("0");
+      lcd.print(kalanSn);
+      lcd.print("s");
+    }
+
+    if (simdi - sonLedZamani >= 500) {
+      sonLedZamani = simdi;
+      ledTestDurumu = !ledTestDurumu;
+      tumLedleriAyarla(ledTestDurumu);
+    }
+
+    if (simdi - sonKelimeZamani >= 2000) {
+      sonKelimeZamani = simdi;
+      lcd.setCursor(0, 1);
+      lcd.print(lcdTestKelimeleri[kelimeIndex]);
+      kelimeIndex = (kelimeIndex + 1) % 5;
+    }
+
+    if (gecenSure >= 20000) {
+      tumLedleriAyarla(false);
+
+      bool cokTimeout = (echoTimeoutSayisi > (toplamOlcum * 0.40));
+      bool cokAbsurd  = (absurdOlcumSayisi > (toplamOlcum * 0.10));
+      bool yetersiz   = (gecerliOlcum < 5);
+      bool veriDonmus = (gecerliOlcum >= 5 && (maxMesafe - minMesafe) < 0.5);
+
+      if (cokTimeout || cokAbsurd || yetersiz || veriDonmus) {
+        hata02_HCSR04 = true;
+      }
+
+      testAsamasi = 2;
+      lcd.clear();
+    }
+  } else if (testAsamasi == 2) {
+    lcd.setCursor(0, 0);
+    if (!hata02_HCSR04) {
+      lcd.print("TEST TAMAMLANDI ");
+      lcd.setCursor(0, 1);
+      lcd.print("SENSOR SORUN YOK");
+    } else {
+      lcd.print("TESPIT EDILEN:  ");
+      lcd.setCursor(0, 1);
+      lcd.print("HATA_02 HC-SR04 ");
+    }
   }
-
-  if (pirDurumu == HIGH) sonHareketMs = simdiMs;
-
-  bool yanmali = kapakAktif && sonHareketMs != 0 &&
-                 ((simdiMs - sonHareketMs) <= LAMBA_YANIK_KALMA_MS);
-
-  if (yanmali != lambaYanik) {
-    lambaYanik = yanmali;
-    digitalWrite(lambaPin, yanmali ? HIGH : LOW);
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-
-  pinMode(sagLedKirmizi, OUTPUT);
-  pinMode(lambaPin, OUTPUT);
-  pinMode(ultrasonikTrig, OUTPUT);
-  pinMode(solLedKirmizi, OUTPUT);
-  pinMode(solLedYesil, OUTPUT);
-  pinMode(sagLedYesil, OUTPUT);
-
-  pinMode(ultrasonikEcho, INPUT);
-  pinMode(pirSensor, INPUT);
-
-  tumLedleriKapat();
-  lambayiKapat();
-  Serial.println("Lamba sistemi baslatildi. Mod: SABAH");
 }
 
 void loop() {
-  unsigned long simdiMs = millis();
+  bool butonDurumu = digitalRead(butonPin);
+  if (butonDurumu == LOW && sonButonDurumu == HIGH && (millis() - sonButonZamani > 300)) {
+    hataAyiklamaModu = !hataAyiklamaModu;
+    sonButonZamani = millis();
 
-  seriKomutOku();
-
-  mesafeCm = mesafeOlcCm();
-
-  bool degisimOldu = false;
-
-  if (geceModu) {
-    pirDurumu = digitalRead(pirSensor);
-    if (pirDurumu != oncekiPirDurumu) {
-      degisimOldu = true;
-      oncekiPirDurumu = pirDurumu;
-    }
-  } else {
-    pirDurumu = LOW;
-  }
-
-  if (mesafeCm >= 0.0f) {
-    if (oncekiGecerliMesafeCm < 0.0f ||
-        fabs(mesafeCm - oncekiGecerliMesafeCm) >= MESAFE_DEGISIM_ESIGI_CM) {
-      degisimOldu = true;
-      oncekiGecerliMesafeCm = mesafeCm;
-    }
-  }
-
-  if (degisimOldu) {
-    sonDegisimZamaniMs = simdiMs;
-    ilkDegisimKaydedildi = true;
-  }
-
-  bool kapakAcikVeMesafeUygun = (mesafeCm >= 0.0f) && (mesafeCm >= KAPAK_ACIK_MESAFE_CM);
-
-  if (!kapakAcikVeMesafeUygun) {
-    tumLedleriKapat();
-  } else {
-    bool son20SnIcindeDegisti = ilkDegisimKaydedildi &&
-                                ((simdiMs - sonDegisimZamaniMs) <= DEGISTI_SURESI_MS);
-
-    if (son20SnIcindeDegisti) {
-      digitalWrite(solLedYesil, HIGH);
-      digitalWrite(solLedKirmizi, LOW);
+    if (hataAyiklamaModu) {
+      hataAyiklamaBaslat();
     } else {
-      digitalWrite(solLedKirmizi, HIGH);
-      digitalWrite(solLedYesil, LOW);
-    }
-
-    int hedefSagLed = (mesafeCm >= GUVENLI_MESAFE_ESIGI_CM) ? sagLedYesil : sagLedKirmizi;
-
-    if (!sagLedAktif || (simdiMs - sagLedBaslangicMs >= sagLedAcikKalmaSuresiMs)) {
-      digitalWrite(sagLedKirmizi, LOW);
-      digitalWrite(sagLedYesil, LOW);
-
-      aktifSagLedPin = hedefSagLed;
-      sagLedAcikKalmaSuresiMs = mesafeyeGoreSureHesaplaMs(mesafeCm);
-      sagLedBaslangicMs = simdiMs;
-      sagLedAktif = true;
-
-      digitalWrite(aktifSagLedPin, HIGH);
-    } else if (aktifSagLedPin != hedefSagLed) {
-      digitalWrite(sagLedKirmizi, LOW);
-      digitalWrite(sagLedYesil, LOW);
-      aktifSagLedPin = hedefSagLed;
-      digitalWrite(aktifSagLedPin, HIGH);
+      tumLedleriAyarla(false);
+      lcd.clear();
+      sonEkranGuncelleme = 0;
     }
   }
+  sonButonDurumu = butonDurumu;
 
-  lambaGuncelle(simdiMs, kapakAcikVeMesafeUygun);
-
-  Serial.print("Mod: ");
-  Serial.print(geceModu ? "AKSAM" : "SABAH");
-  Serial.print(" | PIR: ");
-  if (geceModu) {
-    Serial.print(pirDurumu == HIGH ? "1 (Hareket)" : "0 (Hareket Yok)");
-  } else {
-    Serial.print("kapali");
+  if (hataAyiklamaModu) {
+    hataAyiklamaCalistir();
+    delay(40);
+    return;
   }
-  Serial.print(" | Mesafe: ");
-  if (mesafeCm < 0.0f) {
-    Serial.print("Olcum yok");
-  } else {
-    Serial.print(mesafeCm, 1);
-    Serial.print(" cm");
-  }
-  Serial.print(" | Kapak: ");
-  Serial.print(kapakAcikVeMesafeUygun ? "AKTIF" : "KAPALI");
-  Serial.print(" | Lamba: ");
-  Serial.println(lambaYanik ? "YANIK" : "SONUK");
 
-  delay(100);
+  float mesafe = mesafeOlc();
+  bool hareket = digitalRead(pirSensor);
+
+  digitalWrite(lambaPin, hareket ? HIGH : LOW);
+
+  if (!kapakKapali) {
+    if (mesafe <= 18.5) {
+      kapakKapanmaSayaci++;
+      if (kapakKapanmaSayaci >= 3) {
+        kapakKapali = true;
+        kapakKapanmaSayaci = 0;
+        kapakAcilmaSayaci = 0;
+        icLedleriKapat();
+        lcd.noBacklight();
+        lcd.noDisplay();
+      }
+    } else {
+      kapakKapanmaSayaci = 0;
+    }
+  } else {
+    if (mesafe >= 20.5) {
+      kapakAcilmaSayaci++;
+      if (kapakAcilmaSayaci >= 5) {
+        kapakKapali = false;
+        kapakAcilmaSayaci = 0;
+        kapakKapanmaSayaci = 0;
+        lcd.display();
+        lcd.backlight();
+        lcd.clear();
+        sonEkranGuncelleme = 0;
+      }
+    } else {
+      kapakAcilmaSayaci = 0;
+    }
+  }
+
+  if (kapakKapali) {
+    delay(60);
+    return;
+  }
+
+  if (hareket) {
+    digitalWrite(solLedYesil, HIGH);
+    digitalWrite(solLedKirmizi, LOW);
+  } else {
+    digitalWrite(solLedYesil, LOW);
+    digitalWrite(solLedKirmizi, HIGH);
+  }
+
+  if (mesafe < 40.0 || mesafe >= 999.0) {
+    digitalWrite(sagLedKirmizi, HIGH);
+  } else {
+    digitalWrite(sagLedKirmizi, LOW);
+  }
+
+  if (millis() - sonEkranGuncelleme >= 400) {
+    sonEkranGuncelleme = millis();
+    lcd.setCursor(0, 0);
+    if (hareket) {
+      lcd.print("HAREKET VAR     ");
+    } else {
+      lcd.print("BEKLEMEDE       ");
+    }
+    lcd.setCursor(0, 1);
+    if (mesafe >= 999.0) {
+      lcd.print("Menzil Disi     ");
+    } else {
+      lcd.print("Mesafe: ");
+      lcd.print(mesafe, 1);
+      lcd.print(" cm   ");
+    }
+  }
+
+  delay(60);
 }
